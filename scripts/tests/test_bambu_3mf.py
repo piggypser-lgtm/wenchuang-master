@@ -67,7 +67,11 @@ def fixture(sliced=False, version="02.09.01.70"):
             f'<resources>{components}</resources><build>{build}</build></model>')
     members = {
         CONFIG: config.encode("utf-8"), SETTINGS: settings.encode("utf-8"), MODEL: main.encode("utf-8"),
-        "3D/_rels/3dmodel.model.rels": b'<Relationships/>',
+        "3D/_rels/3dmodel.model.rels": (
+            "<Relationships>" + "".join(
+                f'<Relationship Id="rel-{i}" Target="/3D/Objects/object_{i}.model" '
+                'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>'
+                for i in (1, 3)) + "</Relationships>").encode(),
         "[Content_Types].xml": b'<Types/>',
         "_rels/.rels": b'<Relationships/>',
         "Metadata/unknown.bin": b"\x01KEEP\x00\xff",
@@ -128,6 +132,10 @@ class ThreeMFTests(unittest.TestCase):
         mismatched = dict(native)
         mismatched[SETTINGS] = native[SETTINGS].replace(b"Metadata/plate_1.gcode", b"Metadata/missing.gcode")
         self.assertEqual(api.inspect_project(self.write(mismatched))["file_role"], "unverified")
+        swapped = dict(native)
+        swapped[SETTINGS] = (native[SETTINGS].replace(b"plate_1.gcode", b"tmp.gcode")
+                             .replace(b"plate_2.gcode", b"plate_1.gcode").replace(b"tmp.gcode", b"plate_2.gcode"))
+        self.assertEqual(api.inspect_project(self.write(swapped))["file_role"], "unverified")
         native["Metadata/plate_1.gcode.md5"] = b"wrong"
         self.assertEqual(api.inspect_project(self.write(native))["file_role"], "unverified")
 
@@ -360,6 +368,49 @@ class ThreeMFTests(unittest.TestCase):
         with self.assertRaises(api.Bambu3MFError):
             api.make_preview(unknown_sliced, self.root / "unknown-preview.3mf")
 
+    def test_new_version_preparation_preserves_nozzle_settings_and_reports_actual_version(self):
+        version = "02.09.02.62"
+        members = fixture(version=version)
+        cfg = json.loads(members[CONFIG])
+        cfg.update(multi_nozzle_diameter_mode="0", nozzle_diameter=["0.4"], wall_loops="3",
+                   cross_part_color_penetration="0")
+        members[CONFIG] = json.dumps(cfg).encode()
+        source = self.write(members)
+        output = self.root / "configured.3mf"
+        changes = [{"scope": "global", "key": "wall_loops", "from": "3", "to": "4"},
+                   {"scope": "global", "key": "eng_plate_temp", "from": ["55", "70"], "to": ["55", "75"]},
+                   self.object_change()]
+        self.assertTrue(api.inspect_project(source)["supported_for_mutation"])
+        report = api.prepare_project(source, output, changes)
+        self.assertEqual(report["version"], version)
+        self.assertEqual(report["gui_validation"]["reuse_scope"]["version"], version)
+        cfg.update(wall_loops="4", eng_plate_temp=["55", "75"],
+                   different_settings_to_system=["outer_wall_speed;wall_loops", "", "eng_plate_temp", ""])
+        self.assertEqual(self.read_config(output), cfg)
+        with zipfile.ZipFile(output) as archive:
+            for name in members.keys() - {CONFIG, SETTINGS}:
+                self.assertEqual(archive.read(name), members[name], name)
+
+    def test_new_version_rejects_mismatched_producer_and_mixed_nozzle_writes(self):
+        for name in ("other_producer", "mixed_mode", "different_diameters"):
+            with self.subTest(name=name):
+                members = fixture(version="02.09.02.62")
+                if name == "other_producer":
+                    members[MODEL] = members[MODEL].replace(b"02.09.02.62", b"02.09.01.70")
+                else:
+                    cfg = json.loads(members[CONFIG])
+                    cfg.update(multi_nozzle_diameter_mode="1" if name == "mixed_mode" else "0",
+                               nozzle_diameter=["0.4"] if name == "mixed_mode" else ["0.4", "0.6"])
+                    members[CONFIG] = json.dumps(cfg).encode()
+                source = self.write(members)
+                info = api.inspect_project(source)
+                self.assertEqual(info["file_role"], "editable_project")
+                self.assertFalse(info["supported_for_mutation"])
+                target = self.root / "blocked.3mf"
+                with self.assertRaises(api.Bambu3MFError):
+                    api.prepare_project(source, target, [self.global_change()])
+                self.assertFalse(target.exists())
+
     def test_stale_from_missing_keys_type_and_list_length_rejected(self):
         source = self.write(fixture())
         cases = [
@@ -503,6 +554,84 @@ class ThreeMFTests(unittest.TestCase):
             self.assertEqual(plate["metadata"]["gcode_file"], f"Metadata/plate_{plate['id']}.gcode")
         with self.assertRaises(api.Bambu3MFError):
             api.prepare_project(output, self.root / "reslice.3mf", [self.global_change()])
+
+    def test_preview_selected_plate_keeps_original_number_and_empty_plates(self):
+        members = fixture(sliced=True, version="02.09.02.62")
+        settings = ET.fromstring(members[SETTINGS])
+        first, active = settings.findall("plate")
+        instance = first.find("model_instance")
+        first.remove(instance)
+        active.append(instance)
+        first.find("metadata[@key='gcode_file']").set("value", "")
+        active.find("metadata[@key='plater_id']").set("value", "4")
+        active.find("metadata[@key='gcode_file']").set("value", "Metadata/plate_4.gcode")
+        for pid in ("2", "3"):
+            empty = ET.Element("plate")
+            ET.SubElement(empty, "metadata", key="plater_id", value=pid)
+            ET.SubElement(empty, "metadata", key="gcode_file", value="")
+            settings.insert(list(settings).index(active), empty)
+        members[SETTINGS] = ET.tostring(settings, encoding="utf-8")
+        slice_info = "Metadata/slice_info.config"
+        members[slice_info] = b'<config><plate><metadata key="index" value="4"/></plate></config>'
+        path = "Metadata/plate_4.gcode"
+        code = members["Metadata/plate_2.gcode"].replace(b"; plate 2", b"; plate 4")
+        for pid in ("1", "2"):
+            for ext in (".gcode", ".gcode.md5"):
+                del members["Metadata/plate_" + pid + ext]
+        members[path] = code
+        members[path + ".md5"] = hashlib.md5(code).hexdigest().encode("ascii")
+        rels = "Metadata/_rels/model_settings.config.rels"
+        members[rels] = (b'<Relationships><Relationship Id="p4" Target="/Metadata/plate_4.gcode" '
+                         b'Type="http://schemas.bambulab.com/package/2021/gcode"/></Relationships>')
+        output = self.root / "plate-4.gcode.3mf"
+        result = api.make_preview(self.write(members), output)
+        self.assertEqual(result["sliced_plate_ids"], ["4"])
+        self.assertEqual(result["version"], "02.09.02.62")
+        info = api.inspect_project(output)
+        self.assertEqual(info["file_role"], "preview_copy")
+        self.assertEqual([(p["id"], p["metadata"]["gcode_file"]) for p in info["plates"]],
+                         [("1", ""), ("2", ""), ("3", ""), ("4", path)])
+        with zipfile.ZipFile(output) as preview:
+            for name in (path, path + ".md5", slice_info, rels):
+                self.assertEqual(preview.read(name), members[name])
+            self.assertEqual(json.loads(preview.read(api.PREVIEW_MARKER))["version"], result["version"])
+
+        cases = {
+            "absent-relationship-target": {rels: members[rels].replace(b"plate_4", b"plate_3")},
+            "missing-slice-index": {slice_info: b"<config/>"},
+            "missing-model-relationships": {"3D/_rels/3dmodel.model.rels": b"<Relationships/>"},
+            "missing-plate-slot": {SETTINGS: members[SETTINGS].replace(b'key="plater_id" value="2"',
+                                                                      b'key="plater_id" value="5"')},
+            "wrong-slice-index": {slice_info: members[slice_info].replace(b'"4"', b'"3"')},
+            "wrong-plate-reference": {SETTINGS: members[SETTINGS].replace(b"plate_4.gcode", b"plate_1.gcode")},
+            "orphan-checksum": {"Metadata/plate_3.gcode.md5": members[path + ".md5"]},
+            "blank-active-plate": {SETTINGS: members[SETTINGS].replace(path.encode(), b"")},
+        }
+        for label, changes in cases.items():
+            with self.subTest(label=label):
+                destination = self.root / (label + ".gcode.3mf")
+                with self.assertRaises(api.Bambu3MFError):
+                    api.make_preview(self.write(members | changes), destination)
+                self.assertFalse(destination.exists())
+
+    def test_preview_handles_mesh_embedded_in_core_model(self):
+        members = fixture(sliced=True)
+        components = ET.fromstring(members[MODEL])
+        for obj in components.findall(f"{{{CORE}}}resources/{{{CORE}}}object"):
+            ref = obj.find(f"{{{CORE}}}components")
+            path = ref[0].get(f"{{{PROD}}}path").lstrip("/")
+            geom = ET.fromstring(members.pop(path))
+            obj.remove(ref)
+            obj.append(geom.find(f".//{{{CORE}}}mesh"))
+        members[MODEL] = ET.tostring(components, encoding="utf-8")
+        del members["3D/_rels/3dmodel.model.rels"]
+        output = self.root / "embedded.gcode.3mf"
+        result = api.make_preview(self.write(members), output)
+        self.assertEqual(result["sliced_plate_ids"], ["1", "2"])
+        self.assertEqual(api.inspect_project(output)["file_role"], "preview_copy")
+        with zipfile.ZipFile(output) as preview:
+            self.assertIsNone(ET.fromstring(preview.read(MODEL)).find(f".//{{{CORE}}}mesh"))
+            self.assertEqual(preview.read("Metadata/plate_1.gcode"), members["Metadata/plate_1.gcode"])
 
     def test_preview_rejects_bad_checksum_missing_plate_and_unknown_references(self):
         cases = []

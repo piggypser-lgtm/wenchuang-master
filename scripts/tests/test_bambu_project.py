@@ -139,6 +139,31 @@ class SliceRunTests(AdapterCase):
         launch.assert_not_called()
         self.assertFalse((self.root / "run").exists())
 
+    def test_292_native_projects_use_validated_cli_and_keep_warnings(self):
+        current = "02.09.02.62"
+        inventory = dict(self.inventory, version=current, application=["BambuStudio-" + current])
+        _, version, _, launch, _ = self.mocks(
+            inventory=inventory,
+            verification=adapter.with_review_guidance({"issues": [{"kind": "slicer_warning"}]}))
+        version.return_value = current
+        with patch.object(adapter, "probe_slice_options") as probe:
+            state, code = adapter.run_slice(self.args())
+        probe.assert_not_called()
+        self.assertFalse(state["compatibility_trial"])
+        self.assertEqual((code, state["status"]), (3, "needs_review"))
+        self.assertEqual(launch.call_args.kwargs["cwd"], self.root / "run")
+        report = json.loads(Path(state["verification"]).read_text("utf-8"))
+        self.assertEqual([issue["kind"] for issue in report["issues"]], ["slicer_warning"])
+
+    def test_292_slices_an_older_project_with_migration_review(self):
+        _, version, _, _, _ = self.mocks()
+        version.return_value = "02.09.02.62"
+        with patch.object(adapter, "probe_slice_options") as probe:
+            state, code = adapter.run_slice(self.args())
+        probe.assert_not_called()
+        self.assertTrue(state["compatibility_trial"])
+        self.assertEqual(code, 3)
+
     def test_new_executable_checks_local_options_and_forces_artifact_review(self):
         _, version, _, launch, validate = self.mocks(
             verification=adapter.with_review_guidance({"issues": [{"kind": "slicer_warning"}]}))
@@ -464,6 +489,17 @@ class DifferenceClassificationTests(AdapterCase):
         issues, observations = self.classify(differences)
         self.assertEqual(observations, [])
         self.assertEqual([item["detail"] for item in issues], differences)
+
+    def test_layer_height_round_trip_keeps_real_changes_in_review(self):
+        for before, after, same in [("0.20", "0.2", True), ("0.16", "0.2", False),
+                                    ("auto", "0.2", False), ("NaN", "NaN", False)]:
+            with self.subTest(before=before, after=after):
+                diff = {"category": "global", "path": "/global_settings/layer_height",
+                        "before": before, "after": after}
+                issues, observations = adapter.classify_slice_differences(
+                    {"differences": [diff]}, self.inventory, [1])
+                self.assertEqual(bool(observations), same)
+                self.assertEqual(bool(issues), not same)
 
     def test_plate_path_classification_uses_actual_id_and_exact_target(self):
         inventory = dict(self.inventory, plates=[{"id": "7"}, {"id": "2"}])

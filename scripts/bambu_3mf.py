@@ -1,7 +1,7 @@
 """Conservative Bambu Studio 3MF inspection and project-copy helpers.
 
 Original code distributed under this package's MIT license. Python 3.10+.
-Only the explicitly tested Bambu Studio version may be modified. No function
+Only the explicitly tested Bambu Studio project formats may be modified. No function
 launches software, contacts a printer, modifies G-code, or overwrites an input.
 """
 from __future__ import annotations
@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 
 SUPPORTED_VERSION = "02.09.01.70"
+SUPPORTED_VERSIONS = (SUPPORTED_VERSION, "02.09.02.62")
 PREVIEW_MARKER = "Metadata/code_first_preview_only.json"
 PROJECT = "Metadata/project_settings.config"
 SETTINGS = "Metadata/model_settings.config"
@@ -28,7 +29,7 @@ MAX_MEMBER_BYTES = 1024 * 1024 * 1024
 MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 
 
-# Deliberately scoped to ordinary settings verified against v02.09.01.70
+# Ordinary process, filament and printer settings; multi-diameter variants use other layouts.
 # Preset::print_options / filament_options / printer_options in:
 # https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/libslic3r/Preset.cpp
 # PresetBundle serializes dirty keys as [print, filament slots..., printer].
@@ -240,10 +241,12 @@ def _file_role(objects, plates, gcode, config, unknown_geometry, marked_preview)
         linked_paths = set()
         for plate in plates:
             reference = plate["metadata"].get("gcode_file")
+            stem = "Metadata/plate_" + plate["id"]
             if reference:
+                if reference not in (stem + ".gcode", stem + ".bgcode"):
+                    return "unverified"
                 linked_paths.add(reference)
             else:
-                stem = "Metadata/plate_" + plate["id"]
                 linked_paths.update(paths.intersection((stem + ".gcode", stem + ".bgcode")))
         if linked_paths != paths:
             return "unverified"
@@ -367,8 +370,9 @@ def _inventory(path, blobs, config):
     role = _file_role(objects, plates, gcode, config, unknown_geometry, marked)
     return {"path": str(path), "sha256": _sha(path.read_bytes()), "zip_crc_valid": True,
             "version": config.get("version"), "application": application,
-            "supported_for_mutation": (role == "editable_project" and config.get("version") == SUPPORTED_VERSION
-                                       and application == ["BambuStudio-" + SUPPORTED_VERSION]),
+            "supported_for_mutation": (role == "editable_project"
+                                       and _supported_format(config.get("version"), application)
+                                       and _supported_parameter_layout(config)),
             "preview_only": role in ("sliced_toolpath", "preview_copy"), "preview_marker": marker,
             "file_role": role,
             "global_settings": config, "objects": objects, "plates": plates, "gcode": gcode,
@@ -389,11 +393,25 @@ def is_preview_only(path):
     return inspect_project(path)["preview_only"]
 
 
+def _supported_format(version, applications):
+    return version in SUPPORTED_VERSIONS and applications == ["BambuStudio-" + version]
+
+
+def _supported_parameter_layout(config):
+    if config.get("version") != "02.09.02.62":
+        return True
+    # Mixed diameters introduce nozzle-specific process values outside the tested override layout.
+    diameters = config.get("nozzle_diameter", [])
+    return (config.get("multi_nozzle_diameter_mode", "0") in ("0", False)
+            and isinstance(diameters, list) and all(d == diameters[0] for d in diameters))
+
+
 def _require_version(blobs, config):
     model = _xml(blobs[MODEL], MODEL)
     apps = [m.text or "" for m in model.findall(C + "metadata") if m.get("name") == "Application"]
-    if config.get("version") != SUPPORTED_VERSION or apps != ["BambuStudio-" + SUPPORTED_VERSION]:
-        raise Bambu3MFError("Modification is only validated for BambuStudio " + SUPPORTED_VERSION)
+    if not _supported_format(config.get("version"), apps):
+        raise Bambu3MFError("Expected matching BambuStudio application and project version: "
+                            + " or ".join(SUPPORTED_VERSIONS))
 
 
 def _write_copy(source, output, infos, original, replacement, removed=()):
@@ -647,6 +665,8 @@ def prepare_project(source, output, changes):
     object_ids = [o.get("id") for o in objects]
     if None in object_ids or len(set(object_ids)) != len(object_ids):
         raise Bambu3MFError("Missing/duplicate object ID")
+    if not _supported_parameter_layout(config):
+        raise Bambu3MFError("Parameter writes require a single-diameter project with a supported nozzle layout")
     if not inventory["supported_for_mutation"]:
         raise Bambu3MFError("Prepare requires a verified, unsliced editable project")
     tokens = _xml_tokens(blobs[SETTINGS])
@@ -727,7 +747,7 @@ def prepare_project(source, output, changes):
         raise Bambu3MFError("Semantic validation found an unplanned change")
     result = _write_copy(source, output, infos, blobs, replacements)
     return {"source": str(source), "output": str(result), "source_sha256": _sha(source.read_bytes()),
-            "output_sha256": _sha(result.read_bytes()), "version": SUPPORTED_VERSION,
+            "output_sha256": _sha(result.read_bytes()), "version": config["version"],
             "changes": copy.deepcopy(changes), "unchanged_members_byte_identical": True,
             "preset_override_retention": {"marker_created": marker_created,
                                           "automatic_additions": marker_additions,
@@ -737,7 +757,7 @@ def prepare_project(source, output, changes):
                 "full_roundtrip_required_if": ["first_use_of_version_fields_or_structure",
                                                 "unexplained_parameter_difference",
                                                 "software_ignores_or_resets_settings"],
-                "reuse_scope": {"version": SUPPORTED_VERSION,
+                "reuse_scope": {"version": config["version"],
                     "global_keys": sorted({c["key"] for c in changes if c["scope"] == "global"}),
                     "object_keys": sorted({c["key"] for c in changes if c["scope"] == "object"})}}}
 
@@ -814,10 +834,8 @@ def make_preview(source, output):
     if PREVIEW_MARKER in blobs:
         raise Bambu3MFError("Input is already a preview-only copy")
     inv = _inventory(source, blobs, config)
-    if not inv["gcode"] or not inv["objects"]:
-        raise Bambu3MFError("Preview conversion needs a sliced editable project")
-    if inv["geometry_equivalence_unverified"]:
-        raise Bambu3MFError("Preview conversion requires supported verified geometry")
+    if inv["file_role"] != "mixed_project":
+        raise Bambu3MFError("Preview conversion needs a sliced editable project with verified geometry")
     if any(not g["md5_valid"] or not g["size"] for g in inv["gcode"]):
         raise Bambu3MFError("All G-code entries need valid MD5 checksums")
     model, settings = _xml(blobs[MODEL]), _xml(blobs[SETTINGS])
@@ -830,8 +848,11 @@ def make_preview(source, output):
         raise Bambu3MFError("Unknown model resource/build structure")
     references = set()
     for obj in resources:
+        if len(obj) == 1 and obj[0].tag == C + "mesh":
+            # The inventory has already validated this embedded mesh.
+            continue
         if len(obj) != 1 or obj[0].tag != C + "components":
-            raise Bambu3MFError("Only external component geometry is supported for preview")
+            raise Bambu3MFError("Unrecognized model geometry in preview source")
         for component in obj[0]:
             if component.tag != C + "component":
                 raise Bambu3MFError("Unknown component structure")
@@ -839,21 +860,30 @@ def make_preview(source, output):
             if not re.fullmatch(r"3D/Objects/[^/]+\.model", path):
                 raise Bambu3MFError("Unexpected component path")
             references.add(path)
-    expected_removed = references | {"3D/_rels/3dmodel.model.rels"}
+    model_rels = "3D/_rels/3dmodel.model.rels"
+    expected_removed = set(references)
+    if model_rels in blobs:
+        expected_removed.add(model_rels)
+        relationships = _xml(blobs[model_rels])
+        if relationships.tag.split("}")[-1] != "Relationships":
+            raise Bambu3MFError("Unknown 3D relationships root")
+        declared_components = set()
+        for relationship in relationships:
+            target = relationship.get("Target", "")
+            resolved = target.lstrip("/") if target.startswith("/") else "3D/" + target
+            if (relationship.tag.split("}")[-1] != "Relationship" or len(relationship)
+                    or set(relationship.attrib) - {"Target", "Id", "Type"}
+                    or relationship.get("Type") != "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"
+                    or resolved not in references):
+                raise Bambu3MFError("Unknown relationship would be removed with model geometry")
+            declared_components.add(resolved)
+        if declared_components != references:
+            raise Bambu3MFError("Missing external component relationship")
+    elif references:
+        raise Bambu3MFError("External geometry requires its relationships part")
     three_d = {n for n in blobs if n.startswith("3D/")}
-    if three_d - {MODEL} != expected_removed or not references:
+    if three_d - {MODEL} != expected_removed:
         raise Bambu3MFError("Unknown or unreferenced 3D content; conversion refused")
-    relationships = _xml(blobs["3D/_rels/3dmodel.model.rels"])
-    if relationships.tag.split("}")[-1] != "Relationships":
-        raise Bambu3MFError("Unknown 3D relationships root")
-    for relationship in relationships:
-        target = relationship.get("Target", "")
-        resolved = target.lstrip("/") if target.startswith("/") else "3D/" + target
-        if (relationship.tag.split("}")[-1] != "Relationship" or len(relationship)
-                or set(relationship.attrib) - {"Target", "Id", "Type"}
-                or relationship.get("Type") != "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"
-                or resolved not in references):
-            raise Bambu3MFError("Unknown relationship would be removed with model geometry")
     if settings.attrib or any(c.tag not in ("object", "plate", "assemble") for c in settings):
         raise Bambu3MFError("Unknown model-settings structure")
     for obj in settings.findall("object"):
@@ -866,8 +896,11 @@ def make_preview(source, output):
         if any(c.tag != "assemble_item" for c in assembly):
             raise Bambu3MFError("Unknown assembly structure")
     gcode_paths = {g["path"] for g in inv["gcode"]}
-    plate_gcodes = []
-    for plate in settings.findall("plate"):
+    checksums = {n for n in blobs if n.lower().endswith((".gcode.md5", ".bgcode.md5"))}
+    if checksums != {path + ".md5" for path in gcode_paths}:
+        raise Bambu3MFError("G-code/checksum coverage mismatch")
+    sliced_plates = {}
+    for index, plate in enumerate(settings.findall("plate"), 1):
         if any(c.tag not in ("metadata", "model_instance") for c in plate):
             raise Bambu3MFError("Unknown plate structure")
         for instance in plate.findall("model_instance"):
@@ -875,17 +908,37 @@ def make_preview(source, output):
                 raise Bambu3MFError("Unknown plate instance structure")
         metadata = _metadata(plate)
         pid = metadata["plater_id"]
+        if pid != str(index):
+            raise Bambu3MFError("Preview needs each original plate slot in order")
         expected = "Metadata/plate_" + pid + ".gcode"
+        if metadata.get("gcode_file") == "" and plate.find("model_instance") is None:
+            # Native selected-plate exports retain empty plates so plate N keeps its index.
+            continue
         if metadata.get("gcode_file") != expected:
             raise Bambu3MFError("Plate G-code reference mismatch")
-        plate_gcodes.append(expected)
-    if len(plate_gcodes) != len(set(plate_gcodes)) or set(plate_gcodes) != gcode_paths:
+        sliced_plates[pid] = expected
+    if set(sliced_plates.values()) != gcode_paths:
         raise Bambu3MFError("Plate/G-code coverage mismatch")
+    settings_rels = "Metadata/_rels/model_settings.config.rels"
+    if settings_rels in blobs:
+        links = _xml(blobs[settings_rels])
+        if links.tag.split("}")[-1] != "Relationships":
+            raise Bambu3MFError("Unknown G-code relationships root")
+        targets = []
+        for link in links:
+            if link.get("Type") == "http://schemas.bambulab.com/package/2021/gcode":
+                target = link.get("Target", "")
+                if (link.tag.split("}")[-1] != "Relationship" or len(link)
+                        or link.get("TargetMode", "Internal") != "Internal"):
+                    raise Bambu3MFError("Unknown or external plate G-code relationship")
+                targets.append(target[1:] if target.startswith("/") else "Metadata/" + target)
+        if len(targets) != len(gcode_paths) or set(targets) != gcode_paths:
+            raise Bambu3MFError("G-code relationship coverage mismatch")
     if "Metadata/slice_info.config" not in blobs:
         raise Bambu3MFError("Slice metadata is required")
     slice_root = _xml(blobs["Metadata/slice_info.config"])
     slice_ids = [_metadata(p).get("index") for p in slice_root.findall("plate")]
-    if len(slice_ids) != len(set(slice_ids)) or set(slice_ids) != {p["id"] for p in inv["plates"]}:
+    if len(slice_ids) != len(set(slice_ids)) or set(slice_ids) != set(sliced_plates):
         raise Bambu3MFError("Slice metadata plate coverage mismatch")
     model_edits = []
     for token in _xml_tokens(blobs[MODEL]):
@@ -901,7 +954,7 @@ def make_preview(source, output):
         SETTINGS: _replace_ranges(blobs[SETTINGS], setting_edits),
         PREVIEW_MARKER: json.dumps({
             "schema": 1, "preview_only": True, "source_sha256": inv["sha256"],
-            "version": SUPPORTED_VERSION,
+            "version": inv["version"],
             "purpose": "G-code viewing copy; never use as an editable model or slicing input.",
             "gcode_byte_identical": True
         }, indent=2).encode("utf-8"),
@@ -937,7 +990,8 @@ def make_preview(source, output):
     if final["objects"] or final["file_role"] != "preview_copy" or final["gcode"] != inv["gcode"]:
         output_path.unlink()
         raise Bambu3MFError("Preview validation failed")
-    return {"source": str(source), "output": str(output_path), "version": SUPPORTED_VERSION,
+    return {"source": str(source), "output": str(output_path), "version": inv["version"],
+            "sliced_plate_ids": list(sliced_plates),
             "preview_only": True, "source_sha256": inv["sha256"],
             "output_sha256": final["sha256"], "gcode": final["gcode"],
             "gcode_byte_identical": True, "requires_gui_preview": True,

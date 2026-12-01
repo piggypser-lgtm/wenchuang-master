@@ -4,6 +4,7 @@ Python 3.10+, standard library. See references/bambu-adapter.md.
 from __future__ import annotations
 import argparse
 from collections import Counter
+from decimal import Decimal
 import ctypes
 import hashlib
 import json
@@ -17,7 +18,7 @@ import time
 import zipfile
 import xml.etree.ElementTree as ET
 from bambu_3mf import (
-    Bambu3MFError, SUPPORTED_VERSION, inspect_project, prepare_project,
+    Bambu3MFError, SUPPORTED_VERSION, SUPPORTED_VERSIONS, inspect_project, prepare_project,
     compare_projects, compare_project_inventories, make_preview,
 )
 
@@ -117,6 +118,11 @@ def classify_slice_differences(comparison: dict, inventory: dict, expected: list
         expected_change = False
         if category == "gcode" and path == "/gcode" and item.get("before") == []:
             expected_change = True  # Content, coverage and checksums are checked separately.
+        elif category == "global" and path == "/global_settings/layer_height":
+            # Studio can serialize the same millimetre value as "0.20" or "0.2".
+            before, after = item.get("before"), item.get("after")
+            if all(isinstance(v, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", v) for v in (before, after)):
+                expected_change = Decimal(before) == Decimal(after)
         elif category == "member_bytes" and path.startswith("/members/"):
             member = path.removeprefix("/members/")
             expected_change = (member in new_members and item.get("before_present") is False)
@@ -428,7 +434,7 @@ def run_slice(args: argparse.Namespace) -> tuple[dict, int]:
             or info.get("application") != ["BambuStudio-" + project_version]):
         raise Bambu3MFError("Slice requires an unsliced editable Bambu Studio project with consistent "
                             "application and version metadata. Have the agent inspect a native copy in Studio.")
-    trial = version != SUPPORTED_VERSION or project_version != SUPPORTED_VERSION
+    trial = version not in SUPPORTED_VERSIONS or project_version != version
     expected = selected_plates(args.plates, info)
     output, temp = run / "output", run / "temp"
     output.mkdir(); temp.mkdir()
@@ -444,7 +450,7 @@ def run_slice(args: argparse.Namespace) -> tuple[dict, int]:
     write_json(manifest, state)
     env = os.environ.copy()
     env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(temp)
-    if version != SUPPORTED_VERSION:
+    if version not in SUPPORTED_VERSIONS:
         probe = probe_slice_options(exe, run, env, args.timeout)
         state["cli_probe"] = probe
         if probe["status"] == "missing_options":
@@ -455,10 +461,12 @@ def run_slice(args: argparse.Namespace) -> tuple[dict, int]:
             return state, 2
         # A GUI binary may expose no help. The isolated slice and its artifacts are the actual test.
         write_json(manifest, state, replace=True)
+    # Keep the existing working directory for the original validated Studio build.
+    process_dir = exe.parent if version == SUPPORTED_VERSION and not trial else run
     started = time.monotonic()
     with (run / "stdout.log").open("wb") as out, (run / "stderr.log").open("wb") as err:
         try:
-            process = subprocess.Popen(command, cwd=run if trial else exe.parent, env=env, stdout=out, stderr=err,
+            process = subprocess.Popen(command, cwd=process_dir, env=env, stdout=out, stderr=err,
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             state.update({"pid": process.pid, "status": "running"})
             write_json(manifest, state, replace=True)
@@ -573,6 +581,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "preview":
             result = make_preview(args.input, writable_destination(args.output))
             summary = {"status": "preview_package_created_pending_gui", "output": str(args.output.resolve()),
+                       "sliced_plate_ids": result["sliced_plate_ids"],
                        "preview_only": True, "print_send_supported": False}
         elif args.command == "open":
             source = args.input.resolve(strict=True)
