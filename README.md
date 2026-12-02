@@ -201,6 +201,6 @@ python -X utf8 scripts/check_package.py --zip ../wenchuang-master-v1.4.2.zip
 
 ## 💬 合作与交流
 
-欢迎扫码加我微信，交流文创设计与 3D 打印，或洽谈项目合作。
+欢迎扫码交流AI建模和3D打印，或洽谈项目合作。
 
 <img src="assets/wechat-qr.jpg" alt="合作与交流微信二维码" width="280">
