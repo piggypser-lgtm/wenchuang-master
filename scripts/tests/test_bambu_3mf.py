@@ -1,5 +1,6 @@
 """Synthetic-package behavioral tests; no real projects or private paths."""
 import hashlib
+from itertools import product
 import json
 from pathlib import Path
 import struct
@@ -13,6 +14,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bambu_3mf as api
 
+BUILDS_292 = ("02.09.02.62", "02.09.02.65")
 MODEL = "3D/3dmodel.model"
 CONFIG = "Metadata/project_settings.config"
 SETTINGS = "Metadata/model_settings.config"
@@ -369,14 +371,18 @@ class ThreeMFTests(unittest.TestCase):
             api.make_preview(unknown_sliced, self.root / "unknown-preview.3mf")
 
     def test_new_version_preparation_preserves_nozzle_settings_and_reports_actual_version(self):
-        version = "02.09.02.62"
+        for version in BUILDS_292:
+            with self.subTest(version=version):
+                self._check_preparation(version)
+
+    def _check_preparation(self, version):
         members = fixture(version=version)
         cfg = json.loads(members[CONFIG])
         cfg.update(multi_nozzle_diameter_mode="0", nozzle_diameter=["0.4"], wall_loops="3",
                    cross_part_color_penetration="0")
         members[CONFIG] = json.dumps(cfg).encode()
         source = self.write(members)
-        output = self.root / "configured.3mf"
+        output = self.root / f"configured-{version}.3mf"
         changes = [{"scope": "global", "key": "wall_loops", "from": "3", "to": "4"},
                    {"scope": "global", "key": "eng_plate_temp", "from": ["55", "70"], "to": ["55", "75"]},
                    self.object_change()]
@@ -392,11 +398,13 @@ class ThreeMFTests(unittest.TestCase):
                 self.assertEqual(archive.read(name), members[name], name)
 
     def test_new_version_rejects_mismatched_producer_and_mixed_nozzle_writes(self):
-        for name in ("other_producer", "mixed_mode", "different_diameters"):
-            with self.subTest(name=name):
-                members = fixture(version="02.09.02.62")
+        cases = ("other_producer", "mixed_mode", "different_diameters")
+        for version, name in product(BUILDS_292, cases):
+            with self.subTest(version=version, name=name):
+                members = fixture(version=version)
                 if name == "other_producer":
-                    members[MODEL] = members[MODEL].replace(b"02.09.02.62", b"02.09.01.70")
+                    other = b"02.09.02.62" if version == "02.09.02.65" else b"02.09.01.70"
+                    members[MODEL] = members[MODEL].replace(version.encode(), other)
                 else:
                     cfg = json.loads(members[CONFIG])
                     cfg.update(multi_nozzle_diameter_mode="1" if name == "mixed_mode" else "0",
@@ -556,7 +564,12 @@ class ThreeMFTests(unittest.TestCase):
             api.prepare_project(output, self.root / "reslice.3mf", [self.global_change()])
 
     def test_preview_selected_plate_keeps_original_number_and_empty_plates(self):
-        members = fixture(sliced=True, version="02.09.02.62")
+        for version in BUILDS_292:
+            with self.subTest(version=version):
+                self._check_selected_plate_preview(version)
+
+    def _check_selected_plate_preview(self, version):
+        members = fixture(sliced=True, version=version)
         settings = ET.fromstring(members[SETTINGS])
         first, active = settings.findall("plate")
         instance = first.find("model_instance")
@@ -583,10 +596,10 @@ class ThreeMFTests(unittest.TestCase):
         rels = "Metadata/_rels/model_settings.config.rels"
         members[rels] = (b'<Relationships><Relationship Id="p4" Target="/Metadata/plate_4.gcode" '
                          b'Type="http://schemas.bambulab.com/package/2021/gcode"/></Relationships>')
-        output = self.root / "plate-4.gcode.3mf"
+        output = self.root / f"plate-4-{version}.gcode.3mf"
         result = api.make_preview(self.write(members), output)
         self.assertEqual(result["sliced_plate_ids"], ["4"])
-        self.assertEqual(result["version"], "02.09.02.62")
+        self.assertEqual(result["version"], version)
         info = api.inspect_project(output)
         self.assertEqual(info["file_role"], "preview_copy")
         self.assertEqual([(p["id"], p["metadata"]["gcode_file"]) for p in info["plates"]],

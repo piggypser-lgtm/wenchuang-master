@@ -16,7 +16,8 @@ import zipfile
 from pathlib import Path
 
 SUPPORTED_VERSION = "02.09.01.70"
-SUPPORTED_VERSIONS = (SUPPORTED_VERSION, "02.09.02.62")
+VERSIONS_2_9_2 = ("02.09.02.62", "02.09.02.65")
+SUPPORTED_VERSIONS = (SUPPORTED_VERSION, *VERSIONS_2_9_2)
 PREVIEW_MARKER = "Metadata/code_first_preview_only.json"
 PROJECT = "Metadata/project_settings.config"
 SETTINGS = "Metadata/model_settings.config"
@@ -398,7 +399,7 @@ def _supported_format(version, applications):
 
 
 def _supported_parameter_layout(config):
-    if config.get("version") != "02.09.02.62":
+    if config.get("version") not in VERSIONS_2_9_2:
         return True
     # Mixed diameters introduce nozzle-specific process values outside the tested override layout.
     diameters = config.get("nozzle_diameter", [])

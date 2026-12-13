@@ -139,30 +139,44 @@ class SliceRunTests(AdapterCase):
         launch.assert_not_called()
         self.assertFalse((self.root / "run").exists())
 
-    def test_292_native_projects_use_validated_cli_and_keep_warnings(self):
-        current = "02.09.02.62"
-        inventory = dict(self.inventory, version=current, application=["BambuStudio-" + current])
-        _, version, _, launch, _ = self.mocks(
-            inventory=inventory,
-            verification=adapter.with_review_guidance({"issues": [{"kind": "slicer_warning"}]}))
+    def _slice_known_build(self, source, current, *, verification=None):
+        inventory = dict(self.inventory, version=source, application=["BambuStudio-" + source])
+        _, version, _, launch, validate = self.mocks(inventory=inventory, verification=verification)
         version.return_value = current
-        with patch.object(adapter, "probe_slice_options") as probe:
-            state, code = adapter.run_slice(self.args())
-        probe.assert_not_called()
-        self.assertFalse(state["compatibility_trial"])
-        self.assertEqual((code, state["status"]), (3, "needs_review"))
-        self.assertEqual(launch.call_args.kwargs["cwd"], self.root / "run")
+        run = self.root / f"{source}-to-{current}"
+        unexpected_probe = AssertionError(f"Known Bambu Studio build {current} should skip CLI probing")
+        with patch.object(adapter, "probe_slice_options", side_effect=unexpected_probe):
+            state, code = adapter.run_slice(self.args(run_dir=run))
+        self.assertEqual(launch.call_args.kwargs["cwd"], run)
+        self.assertEqual(validate.call_args.args[3], current)
         report = json.loads(Path(state["verification"]).read_text("utf-8"))
-        self.assertEqual([issue["kind"] for issue in report["issues"]], ["slicer_warning"])
+        return state, code, [issue["kind"] for issue in report["issues"]]
+
+    def test_292_native_projects_without_warnings_are_pending_preview(self):
+        for current in ("02.09.02.62", "02.09.02.65"):
+            with self.subTest(version=current):
+                state, code, issues = self._slice_known_build(current, current)
+                self.assertFalse(state["compatibility_trial"])
+                self.assertEqual((code, state["status"]), (0, "generated_pending_preview"))
+                self.assertEqual(issues, [])
+
+    def test_292_native_projects_use_validated_cli_and_keep_warnings(self):
+        warning = adapter.with_review_guidance({"issues": [{"kind": "slicer_warning"}]})
+        for current in ("02.09.02.62", "02.09.02.65"):
+            with self.subTest(version=current):
+                state, code, issues = self._slice_known_build(current, current, verification=warning)
+                self.assertFalse(state["compatibility_trial"])
+                self.assertEqual((code, state["status"]), (3, "needs_review"))
+                self.assertEqual(issues, ["slicer_warning"])
 
     def test_292_slices_an_older_project_with_migration_review(self):
-        _, version, _, _, _ = self.mocks()
-        version.return_value = "02.09.02.62"
-        with patch.object(adapter, "probe_slice_options") as probe:
-            state, code = adapter.run_slice(self.args())
-        probe.assert_not_called()
-        self.assertTrue(state["compatibility_trial"])
-        self.assertEqual(code, 3)
+        for source, current in (("02.09.01.70", "02.09.02.62"), ("02.09.01.70", "02.09.02.65"),
+                                ("02.09.02.62", "02.09.02.65")):
+            with self.subTest(source=source, current=current):
+                state, code, issues = self._slice_known_build(source, current)
+                self.assertTrue(state["compatibility_trial"])
+                self.assertEqual((code, state["status"]), (3, "needs_review"))
+                self.assertEqual(issues, ["version_compatibility_trial"])
 
     def test_new_executable_checks_local_options_and_forces_artifact_review(self):
         _, version, _, launch, validate = self.mocks(

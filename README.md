@@ -6,7 +6,7 @@
 
 把照片、插画、图案或设计稿，通过和 AI 一步步共创，变成手机支架、笔筒、钥匙扣、解压玩具等可以 3D 打印的实用文创。
 
-![version](https://img.shields.io/badge/version-1.4.2-blue)
+![version](https://img.shields.io/badge/version-1.4.3-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![python](https://img.shields.io/badge/python-3.10%2B-yellow)
 ![skill](https://img.shields.io/badge/AI%20Skill-SKILL.md-purple)
@@ -142,7 +142,7 @@ AI 只在需要时读取对应的参考小节，不会一次把所有资料都�
 | `preview` | 生成只供查看的预览副本 |
 | `open` / `review` | 打开工程；查阅切片告警 |
 
-> Windows 版 Bambu Studio **02.09.02.62** 已用 A1、0.4 mm 喷嘴工程验证。AI 可以在工程副本里改参数，按你确认的盘号后台切片，再生成保留原 G-code 的独立预览包。02.09.01.70 继续支持这三项操作；02.08.02.61 已实测可切片。其他版本先在副本上试切。
+> Windows 版 Bambu Studio **02.09.02.65** 已用 A1、0.4 mm 喷嘴的四盘工程实测。AI 可以在工程副本里改参数，按你确认的盘号后台切片，再生成保留原 G-code 的独立预览包。02.09.02.62 和 02.09.01.70 继续支持这三项操作。02.08.02.61 已实测可切片。其他版本先在副本上试切。
 >
 > 打开工程前，AI 先用内置适配器的 `inspect` 检查 3MF。确需接管鼠标键盘时，会说明原因和预计占用时间并征得你同意。你在 Bambu Studio 中看过切片预览并确认后，再单独决定是否发送打印。[适配器说明](references/bambu-adapter.md)
 
@@ -160,7 +160,7 @@ python -X utf8 scripts/check_package.py
 python -X utf8 -m unittest discover -s scripts/tests -v
 
 # 打包（默认不覆盖已有文件，需要覆盖时加 --overwrite）
-python -X utf8 scripts/check_package.py --zip ../wenchuang-master-v1.4.2.zip
+python -X utf8 scripts/check_package.py --zip ../wenchuang-master-v1.4.3.zip
 ```
 
 结构检查通过不代表流程行为正确或模型一定能打印。
