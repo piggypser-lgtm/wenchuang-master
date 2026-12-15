@@ -18,7 +18,7 @@
 
 - 所选混合路线的生成式建模：发现 Tripo 的宿主插件、MCP、CLI 或 Blender 端插件，核实实际输入、任务查询、下载及导入能力；单图入口不默认支持多视图。缺失时经用户选择路线和确认安装方案后补齐，详见 [Tripo 流程](tripo.md)。
 
-- 切片阶段：核实 Bambu Studio 和 Python 环境。按[适配器入口](bambu-adapter.md#在用户项目运行命令)检查实际工程，依当前任务验证对应命令及软件载入／预览能力。离线配置与切片无需设备在线，发送时另行核验。
+- 切片阶段核实本机 Bambu Studio 和 Python 3.10+。普通[适配器](bambu-adapter.md#在用户项目运行命令)只用标准库。[增强切片](slice-guide.md)另需 Windows 和 NumPy，按需从技能根目录运行 `python -B -X utf8 scripts/slice_master.py doctor`。检查工程、软件载入和预览能力。离线配置与切片无需设备在线，发送时另行核验。
 
 - 实际打印：目标设备在线、打印配置匹配，控制通道支持发送且本次操作已获授权。
 

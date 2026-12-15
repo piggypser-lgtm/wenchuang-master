@@ -1,6 +1,6 @@
 # Bambu 项目适配工具
 
-Bambu Studio 工程准备、离线切片和产物核验直接用包内 [bambu_project.py](../scripts/bambu_project.py)。依赖 Python 3.10+ 标准库。`open` 可启动软件，适配器不接管桌面或发送打印。因个别步骤需鼠标键盘而转用 Computer Use 时，先取得[对应范围的接管同意](slicing-automation.md#单步回退与返回适配器)。[逐项验收](bambu.md#成果验收与阶段交接)和原生预览仍须完成。
+普通工程用包内 [bambu_project.py](../scripts/bambu_project.py)，只需 Python 3.10+ 标准库。STL 自动摆盘、目标优化、方案对比、可变层高或接缝调整走[增强切片](slice-guide.md)，`trial` 已调用本适配器，勿另跑 `slice`。`open` 可启动软件，适配器不接管桌面或发送打印。若需接管鼠标键盘，先取得[对应范围的接管同意](slicing-automation.md#单步回退与返回适配器)。[逐项验收](bambu.md#成果验收与阶段交接)和原生预览仍须完成。
 
 ## 在用户项目运行命令
 

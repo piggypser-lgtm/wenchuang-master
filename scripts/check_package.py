@@ -36,6 +36,18 @@ RELEASE_FILES = (
     "scripts/tests/test_bambu_3mf.py", "scripts/tests/test_bambu_project.py",
     "scripts/check_package.py", "scripts/tests/test_check_package.py",
     "scripts/read_feasibility.py", "scripts/read_stage.py", "scripts/tests/test_read_feasibility.py",
+    "THIRD-PARTY-NOTICES.txt", "references/slice-guide.md", "references/details.md",
+    "references/changes.md", "references/printing-sources.md",
+    "scripts/slice_master.py", "scripts/placement.py", "scripts/profiles.py",
+    "scripts/plans.py", "scripts/trials.py", "scripts/editable.py", "scripts/detail.py",
+    "scripts/paint_seam.py", "scripts/variable_height.py", "scripts/path_check.py",
+    "scripts/stl_import.py", "scripts/single_plate.py", "scripts/scoring.py",
+    "scripts/tests/test_detail.py", "scripts/tests/test_editable.py",
+    "scripts/tests/test_paint_seam.py", "scripts/tests/test_placement.py",
+    "scripts/tests/test_plans_extra.py", "scripts/tests/test_retry.py",
+    "scripts/tests/test_scoring.py", "scripts/tests/test_single_plate.py",
+    "scripts/tests/test_variable_height.py", "scripts/tests/test_workflow.py",
+    "scripts/tests/test_layout_review.py",
 )
 # 只识别常见本机信息；不能替代发布者的人工审查。
 PRIVATE_PATTERNS = (
